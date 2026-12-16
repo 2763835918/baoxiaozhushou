@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>差旅报销自动整理助手</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon">🧾</span>
+      <div>
+        <h1>差旅报销自动整理助手</h1>
+        <p class="subtitle">严格套用固定事由单模板 · 发票与证明逐页独立排版 · 自动命名打包</p>
+      </div>
+    </div>
+    <div class="folder-controls">
+      <input id="folderInput" type="text" placeholder="选择包含「发票」和「支付记录」的文件夹..." />
+      <button id="btnPick" class="btn btn-primary">📂 选择文件夹</button>
+      <button id="btnScan" class="btn btn-secondary">🔄 重新扫描</button>
+      <button id="btnNewBlank" class="btn btn-ghost" title="在默认目录新建含「发票」和「支付记录」的空白文件夹">➕ 新建空白目录</button>
+    </div>
+  </header>
+
+  <div id="alertBar" class="alert-bar hidden"></div>
+
+  <main class="workspace">
+    <!-- STEP 1 & 2: Visual Pairing -->
+    <section class="panel-grid">
+      <!-- Left: Invoices -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>1. 发票清单（点击选中某条后，在右侧点选绑定支付截图/证明）</h2>
+            <span id="invoiceSummary" class="muted">请先选择报销文件夹</span>
+          </div>
+          <div class="pill-group">
+            <span class="badge badge-blue">交通 <b id="countTransport">0</b></span>
+            <span class="badge badge-green">住宿 <b id="countHotel">0</b></span>
+          </div>
+        </div>
+        <div id="invoiceList" class="invoice-list">
+          <div class="empty-state">
+            <p>尚未加载文件夹</p>
+            <p class="muted">点击右上角「📂 选择文件夹」，或选择下方最近打开的目录</p>
+            <div id="recentList" class="recent-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Proofs & Payment Screenshots Pool -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>2. 证明文件 & 支付记录截图</h2>
+            <span id="activeTargetHint" class="active-hint">请先在左侧点击选中一张发票</span>
+          </div>
+        </div>
+
+        <div class="pool-section">
+          <div class="pool-title">
+            <span>📑 证明文件（自动匹配，每张证明独占一页）</span>
+            <span id="proofCount" class="muted">0 份</span>
+          </div>
+          <div id="proofGrid" class="thumb-grid small-grid">
+            <div class="muted-small">暂无证明文件</div>
+          </div>
+        </div>
+
+        <div class="pool-section">
+          <div class="pool-title">
+            <span>💳 支付记录截图（点选绑定到当前选中发票，点击放大镜可看大图）</span>
+            <span id="payCount" class="muted">0 张</span>
+          </div>
+          <div id="paymentGrid" class="thumb-grid">
+            <div class="muted-small">暂无支付记录截图</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 3: Form & Generate -->
+    <section class="panel form-panel">
+      <div class="panel-header">
+        <div>
+          <h2>3. 报销事由单信息 & 一键生成</h2>
+          <span class="muted">已从历史报销文件夹自动学习常用项并保存到 config.json，所有输入框均可下拉选择或手填</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <button id="btnSyncHistory" class="btn btn-ghost" title="重新扫描历史报销文件夹更新下拉常用项">📚 同步历史常用项</button>
+          <div class="total-banner">
+            <span>交通 <b id="sumTransport">0</b></span>
+            <span>+ 住宿 <b id="sumHotel">0</b></span>
+            <span>+ 餐补 <b id="sumSubsidy">0</b></span>
+            <span class="grand-total">= 合计 <b>¥<span id="sumGrand">0</span></b></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-grid">
+        <div class="field">
+          <label>经办人姓名</label>
+          <input id="fName" type="text" list="nameOptions" placeholder="选择或输入姓名" />
+          <datalist id="nameOptions"></datalist>
+        </div>
+        <div class="field">
+          <label>学号</label>
+          <input id="fStudentId" type="text" list="studentIdOptions" placeholder="选择或输入学号" />
+          <datalist id="studentIdOptions"></datalist>
+        </div>
+        <div class="field">
+          <label>工作指导教师 / 博士</label>
+          <div class="combo-row">
+            <input id="fTeacher" type="text" list="teacherOptions" placeholder="选择或输入老师姓名" />
+            <datalist id="teacherOptions"></datalist>
+          </div>
+        </div>
+        <div class="field">
+          <label>常用事由项目快速填入</label>
+          <select id="fProjectPreset">
+            <option value="">-- 选择已保存的项目 --</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>事由项目简称</label>
+          <input id="fProjectShort" type="text" placeholder="如：207所机载多场景高分辨成像处理技术" />
+        </div>
+        <div class="field">
+          <label>事由项目卡号（选填）</label>
+          <input id="fProjectCard" type="text" placeholder="如：6002/90413250026" />
+        </div>
+        <div class="field col-span-2">
+          <label>事由项目全称（选填）</label>
+          <input id="fProjectFull" type="text" placeholder="如：数据知识生成与运用（领域基金）" />
+        </div>
+
+        <div class="field">
+          <label>出发日期</label>
+          <input id="fStartDate" type="date" />
+        </div>
+        <div class="field">
+          <label>返程日期</label>
+          <input id="fEndDate" type="date" />
+        </div>
+        <div class="field">
+          <label>出差天数</label>
+          <input id="fDays" type="number" min="1" value="1" />
+        </div>
+        <div class="field">
+          <label>交通补餐补标准（元/天）</label>
+          <input id="fSubsidyRate" type="number" min="0" step="10" value="180" />
+        </div>
+
+        <div class="field">
+          <label>地点 / 供应商（填入表格，可下拉选）</label>
+          <input id="fLocation" type="text" list="locationOptions" placeholder="选择或输入，如：长沙邵东/天隼实验室" />
+          <datalist id="locationOptions"></datalist>
+        </div>
+        <div class="field">
+          <label>命名地点简称（用于文件名，可下拉选）</label>
+          <input id="fLocationShort" type="text" list="locationShortOptions" placeholder="留空自动取斜杠前，如：长沙邵东" />
+          <datalist id="locationShortOptions"></datalist>
+        </div>
+        <div class="field col-span-2">
+          <label>出差事由（可下拉选历史模板）</label>
+          <input id="fReason" type="text" list="reasonOptions" placeholder="选择或输入，如：杨军老师安排，前往长沙天隼实验室项目讨论" />
+          <datalist id="reasonOptions"></datalist>
+        </div>
+
+        <div class="field">
+          <label>到账说明</label>
+          <input id="fAccountNote" type="text" placeholder="默认：转账到本人个人账户" />
+        </div>
+        <div class="field">
+          <label>乘车奖励（元）</label>
+          <input id="fRideReward" type="text" value="0" />
+        </div>
+        <div class="field">
+          <label>外校人员差旅交通补餐补</label>
+          <input id="fExternalSubsidy" type="text" value="0" />
+        </div>
+        <div class="field">
+          <label>备注（选填）</label>
+          <input id="fRemark" type="text" placeholder="选填" />
+        </div>
+      </div>
+
+      <div class="generate-bar">
+        <div class="gen-left">
+          <div class="preview-name">
+            预计命名：<code id="namePreview">姓名-学号-日期-地点-老师-金额.docx</code>
+          </div>
+          <div class="check-row">
+            <label><input id="optRename" type="checkbox" checked /> 自动将外层文件夹重命名为标准名称</label>
+            <label><input id="optZip" type="checkbox" /> 同时打包生成同名 .zip</label>
+            <label><input id="optIncludeUnassigned" type="checkbox" /> 将未绑定的支付截图附在末尾</label>
+          </div>
+          <div id="warningLine" class="warning-line hidden"></div>
+        </div>
+        <button id="btnGenerate" class="btn btn-generate">✨ 一键生成报销 Word 与规范目录</button>
+      </div>
+
+      <div id="resultBox" class="result-box hidden"></div>
+    </section>
+  </main>
+
+  <!-- Image Zoom Modal -->
+  <div id="zoomModal" class="modal hidden">
+    <div class="modal-backdrop" id="modalBackdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <span id="zoomTitle">预览</span>
+        <button id="btnCloseZoom" class="btn btn-ghost">✕ 关闭</button>
+      </div>
+      <div class="modal-body">
+        <img id="zoomImg" src="" alt="预览图" />
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
