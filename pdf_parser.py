@@ -14,6 +14,12 @@ PDF_EXTS = {".pdf"}
 SUPPORTED_EXTS = IMAGE_EXTS | PDF_EXTS
 
 PROOF_KEYWORDS = ("证明", "说明", "情况", "收款", "代付", "一致")
+PROOF_TEXT_KEYWORDS = ("特此证明", "情况说明", "收款证明", "开票证明", "一致性说明", "委托收款", "代收款", "兹证明")
+PAYMENT_TEXT_KEYWORDS = (
+    "账单详情", "支付成功", "交易成功", "支付时间", "商户全称", "收款方全称",
+    "付款方式", "当前状态", "收单机构", "全部账单", "本人车票", "已评价", "再次预订", "交易详情",
+)
+INVOICE_TEXT_KEYWORDS = ("电子发票", "发票号码", "价税合计", "国家税务总局", "铁路电子客票", "电子客票号", "购买方", "销售方")
 TRAIN_KEYWORDS = ("铁路电子客票", "电子客票号", "12306", "二等座", "一等座", "商务座", "硬卧", "软卧")
 FLIGHT_KEYWORDS = ("航空运输电子客票", "行程单", "民航发展基金", "燃油附加费", "航班号", "机票")
 HOTEL_KEYWORDS = ("住宿", "酒店", "宾馆", "旅馆", "民宿", "旅店", "客房")
@@ -278,11 +284,10 @@ def parse_invoice_file(filepath: str) -> Dict[str, Any]:
     }
 
 
-def parse_payment_file(filepath: str, pay_id: str) -> Dict[str, Any]:
-    """OCR a payment screenshot to extract amount(s), merchant, product, date, and category."""
+def _parse_payment_from_lines(filepath: str, pay_id: str, lines: List[str]) -> Dict[str, Any]:
+    """Parse already-OCR'd lines of a payment screenshot into structured metadata."""
     filename = os.path.basename(filepath)
     ext = os.path.splitext(filename)[1].lower()
-    lines = _ocr_image_file(filepath)
     full_text = "\n".join(lines)
 
     # Category guess
@@ -356,6 +361,67 @@ def parse_payment_file(filepath: str, pay_id: str) -> Dict[str, Any]:
         "ocr_date": pay_date,
         "ocr_text": full_text[:500],
     }
+
+
+def parse_payment_file(filepath: str, pay_id: str) -> Dict[str, Any]:
+    """OCR a payment screenshot to extract amount(s), merchant, product, date, and category."""
+    lines = _ocr_image_file(filepath)
+    return _parse_payment_from_lines(filepath, pay_id, lines)
+
+
+def _classify_mixed_file(filepath: str) -> Tuple[str, Optional[List[str]]]:
+    """
+    Auto-classify a file dropped in a flat folder into ('invoice' | 'proof' | 'payment').
+    Returns (role, cached_ocr_lines_or_None) to avoid running OCR twice.
+    """
+    filename = os.path.basename(filepath)
+    stem, ext = os.path.splitext(filename)
+    ext = ext.lower()
+
+    # 1. Explicit filename hints first
+    if any(kw in stem for kw in PROOF_KEYWORDS):
+        return "proof", None
+    if any(kw in stem for kw in ("支付", "付款", "账单", "交易")):
+        return "payment", None
+
+    # 2. PDF files: fast text inspection first
+    if ext == ".pdf":
+        text = ""
+        try:
+            with pymupdf.open(filepath) as doc:
+                text = "\n".join(page.get_text("text") for page in doc).strip()
+        except Exception:
+            text = ""
+
+        if any(kw in text for kw in TRAIN_KEYWORDS + FLIGHT_KEYWORDS + INVOICE_TEXT_KEYWORDS):
+            return "invoice", None
+        if any(kw in text for kw in PAYMENT_TEXT_KEYWORDS):
+            return "payment", [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if any(kw in stem for kw in ("发票", "车票", "客票", "机票")):
+            return "invoice", None
+
+        # Scanned PDF (<10 chars text): OCR page 1 to distinguish proof vs payment vs scanned invoice
+        lines = _ocr_image_file(filepath)
+        ocr_txt = "\n".join(lines)
+        if any(kw in ocr_txt for kw in PAYMENT_TEXT_KEYWORDS):
+            return "payment", lines
+        if any(kw in ocr_txt for kw in INVOICE_TEXT_KEYWORDS):
+            return "invoice", lines
+        return "proof", lines
+
+    # 3. Image files (.jpg/.png/...): OCR once and classify
+    if any(kw in stem for kw in ("发票", "客票")):
+        return "invoice", None
+    lines = _ocr_image_file(filepath)
+    ocr_txt = "\n".join(lines)
+    if any(kw in ocr_txt for kw in PAYMENT_TEXT_KEYWORDS):
+        return "payment", lines
+    if any(kw in ocr_txt for kw in PROOF_TEXT_KEYWORDS):
+        return "proof", lines
+    if any(kw in ocr_txt for kw in INVOICE_TEXT_KEYWORDS):
+        return "invoice", lines
+    # Default for mobile screenshots -> payment
+    return "payment", lines
 
 
 def _clean_match_str(s: str) -> str:
@@ -626,24 +692,74 @@ def scan_folder(folder_path: str) -> Dict[str, Any]:
     inv_dir = os.path.join(folder_path, "发票")
     pay_dir = os.path.join(folder_path, "支付记录")
 
-    missing_dirs = []
-    if not os.path.isdir(inv_dir):
-        missing_dirs.append("发票")
-    if not os.path.isdir(pay_dir):
-        missing_dirs.append("支付记录")
+    raw_invoice_items: List[Dict[str, Any]] = []
+    payments: List[Dict[str, Any]] = []
+    p_idx = 1
 
-    raw_items: List[Dict[str, Any]] = []
+    # 1. Scan existing 发票/ subfolder if present
     if os.path.isdir(inv_dir):
         for fn in sorted(os.listdir(inv_dir)):
             fp = os.path.join(inv_dir, fn)
             if os.path.isfile(fp) and os.path.splitext(fn)[1].lower() in SUPPORTED_EXTS:
-                raw_items.append(parse_invoice_file(fp))
+                raw_invoice_items.append(parse_invoice_file(fp))
+
+    # 2. Scan existing 支付记录/ subfolder if present
+    if os.path.isdir(pay_dir):
+        for fn in sorted(os.listdir(pay_dir)):
+            fp = os.path.join(pay_dir, fn)
+            if os.path.isfile(fp) and os.path.splitext(fn)[1].lower() in SUPPORTED_EXTS:
+                payments.append(parse_payment_file(fp, f"pay_{p_idx}"))
+                p_idx += 1
+
+    # 3. Also scan any loose files directly inside folder_path (zero-subfolder flat mode!)
+    loose_count = 0
+    for fn in sorted(os.listdir(folder_path)):
+        fp = os.path.join(folder_path, fn)
+        ext = os.path.splitext(fn)[1].lower()
+        if not os.path.isfile(fp) or ext not in SUPPORTED_EXTS:
+            continue
+        loose_count += 1
+        role, cached_lines = _classify_mixed_file(fp)
+        if role == "payment":
+            if cached_lines is not None:
+                payments.append(_parse_payment_from_lines(fp, f"pay_{p_idx}", cached_lines))
+            else:
+                payments.append(parse_payment_file(fp, f"pay_{p_idx}"))
+            p_idx += 1
+        elif role == "proof":
+            stem = os.path.splitext(fn)[0]
+            page_count = 1
+            if ext == ".pdf":
+                try:
+                    with pymupdf.open(fp) as doc:
+                        page_count = len(doc)
+                except Exception:
+                    pass
+            raw_invoice_items.append(
+                {
+                    "filename": fn,
+                    "path": fp,
+                    "ext": ext,
+                    "page_count": page_count,
+                    "category": "proof",
+                    "title": stem,
+                    "date": "",
+                    "amount": None,
+                    "seller": "",
+                    "needs_proof": False,
+                }
+            )
+        else:
+            item = parse_invoice_file(fp)
+            if item.get("category") == "proof":
+                item["category"] = "hotel"
+            raw_invoice_items.append(item)
 
     invoices: List[Dict[str, Any]] = []
     proofs: List[Dict[str, Any]] = []
     idx_inv = 1
     idx_prf = 1
-    for item in raw_items:
+    for item in raw_invoice_items:
         if item["category"] == "proof":
             item["id"] = f"proof_{idx_prf}"
             idx_prf += 1
@@ -657,25 +773,14 @@ def scan_folder(folder_path: str) -> Dict[str, Any]:
 
     invoices.sort(key=lambda x: (0 if x["category"] == "transport" else 1, x.get("date") or "9999", x["filename"]))
     _auto_match_proofs(invoices, proofs)
-
-    payments: List[Dict[str, Any]] = []
-    if os.path.isdir(pay_dir):
-        p_idx = 1
-        for fn in sorted(os.listdir(pay_dir)):
-            fp = os.path.join(pay_dir, fn)
-            ext = os.path.splitext(fn)[1].lower()
-            if os.path.isfile(fp) and ext in SUPPORTED_EXTS:
-                payments.append(parse_payment_file(fp, f"pay_{p_idx}"))
-                p_idx += 1
-
-    # Auto-bind payments to invoices via OCR
     _auto_match_payments(invoices, payments)
 
     meta = _infer_trip_metadata(folder_path, invoices)
 
     return {
         "folder_path": folder_path,
-        "missing_dirs": missing_dirs,
+        "flat_mode": loose_count > 0,
+        "missing_dirs": [],
         "invoices": invoices,
         "proofs": proofs,
         "payments": payments,

@@ -413,6 +413,38 @@ def generate_reimbursement_package(payload: Dict[str, Any]) -> Dict[str, Any]:
     docx_path = os.path.join(folder_path, docx_filename)
     doc.save(docx_path)
 
+    # 3b. Optional auto-organize loose files into 发票/ and 支付记录/ subfolders
+    organized_count = 0
+    if options.get("organize_subfolders", True):
+        import shutil
+        inv_dir = os.path.join(folder_path, "发票")
+        pay_dir = os.path.join(folder_path, "支付记录")
+
+        def _move_if_loose(src_path: str, target_dir: str) -> int:
+            if not src_path or not os.path.isfile(src_path):
+                return 0
+            if os.path.normcase(os.path.dirname(src_path)) != os.path.normcase(folder_path):
+                return 0
+            os.makedirs(target_dir, exist_ok=True)
+            dst = os.path.join(target_dir, os.path.basename(src_path))
+            if os.path.normcase(dst) == os.path.normcase(src_path):
+                return 0
+            if not os.path.exists(dst):
+                shutil.move(src_path, dst)
+                return 1
+            return 0
+
+        for it in ordered_items:
+            organized_count += _move_if_loose(it.get("path", ""), inv_dir)
+            for prf in it.get("proofs", []):
+                organized_count += _move_if_loose(prf.get("path", ""), inv_dir)
+            for p in it.get("payments", []):
+                organized_count += _move_if_loose(p.get("path", ""), pay_dir)
+        for prf in payload.get("all_proofs", []):
+            organized_count += _move_if_loose(prf.get("path", ""), inv_dir)
+        for p in payload.get("all_payments", []):
+            organized_count += _move_if_loose(p.get("path", ""), pay_dir)
+
     # 4. Optional folder rename
     final_folder = folder_path
     renamed = False

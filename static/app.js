@@ -200,12 +200,9 @@ async function scanCurrentFolder() {
     state.payments = data.payments || [];
     state.activeInvoiceId = state.invoices.length ? state.invoices[0].id : null;
 
-    if (data.missing_dirs && data.missing_dirs.length) {
-      showAlert(`提示：该目录下未找到子文件夹：${data.missing_dirs.join("、")}。请确认文件已按子文件夹放好。`);
-    } else {
-      const boundCount = new Set(state.invoices.flatMap((i) => i.payment_ids || [])).size;
-      showAlert(`✅ 扫描完成！已自动识别 ${state.invoices.length} 张发票，并自动绑定 ${boundCount}/${state.payments.length} 张支付截图（如需微调可直接点击修改）。`);
-    }
+    const boundCount = new Set(state.invoices.flatMap((i) => i.payment_ids || [])).size;
+    const modeTag = data.flat_mode ? "（已自动区分发票/证明/支付截图）" : "";
+    showAlert(`✅ 扫描完成${modeTag}！识别到 ${state.invoices.length} 张发票、${state.proofs.length} 份证明、${state.payments.length} 张支付截图，已自动绑定 ${boundCount}/${state.payments.length} 张。`);
 
     // Fill inferred trip metadata
     const meta = data.meta || {};
@@ -617,8 +614,11 @@ async function generateAll() {
         remark: $("fRemark").value,
       },
       items,
+      all_proofs: state.proofs,
+      all_payments: state.payments,
       unassigned_payments: unassignedPayments,
       options: {
+        organize_subfolders: $("optOrganize").checked,
         rename_folder: $("optRename").checked,
         create_zip: $("optZip").checked,
       },

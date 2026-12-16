@@ -16,7 +16,7 @@
       </div>
     </div>
     <div class="folder-controls">
-      <input id="folderInput" type="text" placeholder="选择包含「发票」和「支付记录」的文件夹..." />
+      <input id="folderInput" type="text" placeholder="选择报销文件夹（发票、证明、支付截图直接混放即可，无需建子文件夹）..." />
       <button id="btnPick" class="btn btn-primary">📂 选择文件夹</button>
       <button id="btnScan" class="btn btn-secondary">🔄 重新扫描</button>
       <button id="btnNewBlank" class="btn btn-ghost" title="在默认目录新建含「发票」和「支付记录」的空白文件夹">➕ 新建空白目录</button>
@@ -193,6 +193,7 @@
             预计命名：<code id="namePreview">姓名-学号-日期-地点-老师-金额.docx</code>
           </div>
           <div class="check-row">
+            <label><input id="optOrganize" type="checkbox" checked /> 自动归档文件到「发票」「支付记录」子文件夹</label>
             <label><input id="optRename" type="checkbox" checked /> 自动将外层文件夹重命名为标准名称</label>
             <label><input id="optZip" type="checkbox" /> 同时打包生成同名 .zip</label>
             <label><input id="optIncludeUnassigned" type="checkbox" /> 将未绑定的支付截图附在末尾</label>
