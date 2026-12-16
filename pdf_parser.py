@@ -284,18 +284,50 @@ def parse_invoice_file(filepath: str) -> Dict[str, Any]:
     }
 
 
+TRAIN_NO_RE = re.compile(r"(?<![A-Za-z0-9])[GDCKTZ]\d{1,4}(?![0-9])")
+TRANSPORT_HINTS = ("二等座", "一等座", "商务座", "硬卧", "软卧", "硬座", "无座", "车次", "检票", "乘车", "车票", "火车票", "改签", "退票", "航班", "登机", "客票", "滴滴", "出租车", "网约车", "经停站", "历时", "发车", "出票", "乘机", "机票", "航旅纵横")
+
+
+def _guess_pay_category(full_text: str) -> str:
+    t_score = sum(2 for kw in PAY_TRANSPORT_KEYWORDS if kw in full_text)
+    t_score += sum(1 for kw in TRANSPORT_HINTS if kw in full_text)
+    t_score += 3 * len(set(TRAIN_NO_RE.findall(full_text)))
+    st_text = re.sub(r"[\u4e00-\u9fa5]*站店", "", full_text)
+    t_score += len(re.findall(r"[\u4e00-\u9fa5]{1,6}(?:南|北|东|西)?站", st_text))
+    h_score = sum(1 for kw in PAY_HOTEL_KEYWORDS if kw in full_text)
+    h_score += 2 * sum(1 for kw in ("酒店", "宾馆", "间夜", "入住", "离店", "大床房", "双床房", "标准间", "住宿") if kw in full_text)
+    if t_score == 0 and h_score == 0:
+        return ""
+    return "transport" if t_score >= h_score else "hotel"
+
+
+def _travel_dates_from_lines(lines: List[str], default_year: str) -> List[str]:
+    """Extract the primary departure date from a 12306/flight order screenshot, skipping payment/ad dates."""
+    skip_next = False
+    for ln in lines:
+        if skip_next:
+            skip_next = False
+            continue
+        if any(k in ln for k in ("支付时间", "下单时间", "交易时间", "创建时间", "付款时间", "活动", "有效期", "优惠", "促销")):
+            skip_next = not re.search(r"\d", ln)
+            continue
+        m_full = re.search(r"(20\d{2})[年.\-/](\d{1,2})[月.\-/](\d{1,2})", ln)
+        if m_full:
+            return [f"{m_full.group(1)}-{int(m_full.group(2)):02d}-{int(m_full.group(3)):02d}"]
+        if default_year:
+            m_md = re.search(r"(?<!\d)(\d{1,2})月(\d{1,2})日\s*[（(]?周", ln)
+            if m_md:
+                return [f"{default_year}-{int(m_md.group(1)):02d}-{int(m_md.group(2)):02d}"]
+    return []
+
+
 def _parse_payment_from_lines(filepath: str, pay_id: str, lines: List[str]) -> Dict[str, Any]:
     """Parse already-OCR'd lines of a payment screenshot into structured metadata."""
     filename = os.path.basename(filepath)
     ext = os.path.splitext(filename)[1].lower()
     full_text = "\n".join(lines)
 
-    # Category guess
-    category = ""
-    if any(kw in full_text for kw in PAY_TRANSPORT_KEYWORDS):
-        category = "transport"
-    elif any(kw in full_text for kw in PAY_HOTEL_KEYWORDS):
-        category = "hotel"
+    category = _guess_pay_category(full_text)
 
     # Extract negative payment amounts first (WeChat/Alipay bill details: -634.00, -309.00)
     neg_amounts = []
@@ -311,7 +343,11 @@ def _parse_payment_from_lines(filepath: str, pay_id: str, lines: List[str]) -> D
     yen_amounts = _extract_amounts(full_text)
 
     amounts = neg_amounts if neg_amounts else yen_amounts
-    if not neg_amounts and ("本人车票" in full_text or "乘车日期" in full_text or "车票当日" in full_text) and yen_amounts:
+    is_ticket_order = (
+        "本人车票" in full_text or "乘车日期" in full_text or "车票当日" in full_text
+        or "发车时间" in full_text or "经停站" in full_text or "已出票" in full_text
+    )
+    if not neg_amounts and is_ticket_order and yen_amounts:
         primary_amount = yen_amounts[0]
     else:
         primary_amount = amounts[0] if len(amounts) == 1 else (round(sum(amounts), 2) if amounts else None)
@@ -347,6 +383,13 @@ def _parse_payment_from_lines(filepath: str, pay_id: str, lines: List[str]) -> D
 
     dates = _extract_dates(full_text)
     pay_date = dates[0] if dates else ""
+    travel_dates: List[str] = []
+    if category == "transport" and not neg_amounts:
+        year = pay_date[:4] if pay_date else ""
+        if not year:
+            m_y = re.search(r"(20\d{2})", full_text)
+            year = m_y.group(1) if m_y else ""
+        travel_dates = _travel_dates_from_lines(lines, year)
 
     return {
         "id": pay_id,
@@ -359,6 +402,7 @@ def _parse_payment_from_lines(filepath: str, pay_id: str, lines: List[str]) -> D
         "ocr_merchant": merchant,
         "ocr_product": product,
         "ocr_date": pay_date,
+        "ocr_travel_dates": travel_dates,
         "ocr_text": full_text[:500],
     }
 
@@ -597,12 +641,15 @@ def _auto_match_payments(invoices: List[Dict[str, Any]], payments: List[Dict[str
         if pay["id"] in used_pays:
             continue
         p_cat = pay.get("ocr_category") or ""
+        # Unrelated screenshots (e.g. chat logs) with no category and no amount stay unbound
+        if not p_cat and pay.get("ocr_amount") is None:
+            continue
         same_cat_invs = [inv for inv in invoices if not p_cat or inv["category"] == p_cat]
         if not same_cat_invs:
             continue
 
-        # If there's only 1 invoice in this category (e.g. 1 combined hotel invoice), attach directly
-        if len(same_cat_invs) == 1:
+        # Only 1 hotel invoice: attach hotel screenshots directly (transport may be a different train/flight)
+        if p_cat == "hotel" and len(same_cat_invs) == 1:
             same_cat_invs[0]["payment_ids"].append(pay["id"])
             used_pays.add(pay["id"])
             continue
@@ -649,9 +696,17 @@ def _auto_match_payments(invoices: List[Dict[str, Any]], payments: List[Dict[str
                 break
 
 
-def _infer_trip_metadata(folder_path: str, invoices: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _infer_trip_metadata(folder_path: str, invoices: List[Dict[str, Any]], payments: List[Dict[str, Any]] = None) -> Dict[str, Any]:
     folder_name = os.path.basename(os.path.normpath(folder_path))
-    dates = sorted(d for d in (inv.get("date") for inv in invoices) if d)
+    # Priority 1: official transport ticket PDF travel dates (never hotel issue dates)
+    dates = sorted({inv["date"] for inv in invoices if inv.get("category") == "transport" and inv.get("date")})
+    # Priority 2: only if no transport ticket PDFs exist, use departure dates from transport order screenshots
+    if not dates:
+        shot_dates = set()
+        for p in payments or []:
+            if p.get("ocr_category") == "transport":
+                shot_dates.update(p.get("ocr_travel_dates") or [])
+        dates = sorted(shot_dates)
     start_date = dates[0] if dates else ""
     end_date = dates[-1] if dates else ""
     days = 1
@@ -775,7 +830,7 @@ def scan_folder(folder_path: str) -> Dict[str, Any]:
     _auto_match_proofs(invoices, proofs)
     _auto_match_payments(invoices, payments)
 
-    meta = _infer_trip_metadata(folder_path, invoices)
+    meta = _infer_trip_metadata(folder_path, invoices, payments)
 
     return {
         "folder_path": folder_path,
