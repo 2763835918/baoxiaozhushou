@@ -635,11 +635,26 @@ async function generateAll() {
       return;
     }
 
-    // Update folder path if renamed
-    if (data.final_folder && data.final_folder !== state.folderPath) {
-      state.folderPath = data.final_folder;
-      $("folderInput").value = data.final_folder;
+    // Update all file paths after subfolder organize and/or folder rename so previews never break
+    const pmap = data.path_map || {};
+    const oldFolder = data.old_folder || state.folderPath;
+    const newFolder = data.final_folder || state.folderPath;
+    const remapPath = (p) => {
+      if (!p) return p;
+      if (pmap[p]) return pmap[p];
+      if (oldFolder && newFolder && oldFolder !== newFolder && p.toLowerCase().startsWith(oldFolder.toLowerCase())) {
+        return newFolder + p.slice(oldFolder.length);
+      }
+      return p;
+    };
+    state.invoices.forEach((inv) => { inv.path = remapPath(inv.path); });
+    state.proofs.forEach((prf) => { prf.path = remapPath(prf.path); });
+    state.payments.forEach((pay) => { pay.path = remapPath(pay.path); });
+    if (newFolder !== state.folderPath) {
+      state.folderPath = newFolder;
+      $("folderInput").value = newFolder;
     }
+    renderAll();
 
     const box = $("resultBox");
     box.innerHTML = `

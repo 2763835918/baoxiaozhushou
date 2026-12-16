@@ -415,6 +415,7 @@ def generate_reimbursement_package(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     # 3b. Optional auto-organize loose files into 发票/ and 支付记录/ subfolders
     organized_count = 0
+    path_map: Dict[str, str] = {}
     if options.get("organize_subfolders", True):
         import shutil
         inv_dir = os.path.join(folder_path, "发票")
@@ -431,6 +432,7 @@ def generate_reimbursement_package(payload: Dict[str, Any]) -> Dict[str, Any]:
                 return 0
             if not os.path.exists(dst):
                 shutil.move(src_path, dst)
+                path_map[src_path] = dst
                 return 1
             return 0
 
@@ -461,6 +463,10 @@ def generate_reimbursement_package(payload: Dict[str, Any]) -> Dict[str, Any]:
                     final_folder = target_folder
                     docx_path = os.path.join(final_folder, docx_filename)
                     renamed = True
+                    # Update any moved paths to reflect renamed parent folder
+                    for k, v in list(path_map.items()):
+                        if v.startswith(folder_path):
+                            path_map[k] = final_folder + v[len(folder_path):]
                 except OSError as e:
                     rename_note = f"文件夹重命名失败（可能正被资源管理器或 Word 占用）：{e}"
 
@@ -480,7 +486,9 @@ def generate_reimbursement_package(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "base_name": base_name,
         "docx_path": docx_path,
+        "old_folder": folder_path,
         "final_folder": final_folder,
+        "path_map": path_map,
         "renamed": renamed,
         "rename_note": rename_note,
         "zip_path": zip_path,
