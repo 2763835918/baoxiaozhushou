@@ -99,9 +99,7 @@ def _file_to_pil_pages(filepath: str, dpi: int = 200) -> List[Image.Image]:
         img = Image.open(filepath)
         # Apply EXIF orientation if present
         try:
-            from PIL import Image
-
-from pdf_parser import _pdf_lockOps
+            from PIL import ImageOps
             img = ImageOps.exif_transpose(img)
         except Exception:
             pass
