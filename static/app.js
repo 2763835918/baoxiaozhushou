@@ -682,11 +682,19 @@ async function generateAll() {
 }
 
 async function openSystemPath(p) {
-  await fetch("/api/open-path", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path: p }),
-  });
+  try {
+    const res = await fetch("/api/open-path", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: p }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      showAlert(`打开失败：${data.error || res.statusText}`, true);
+    }
+  } catch (err) {
+    showAlert("无法连接本地服务，请确认黑色命令行窗口未关闭（可重新双击启动脚本）。", true);
+  }
 }
 
 // Wire up events

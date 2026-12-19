@@ -15,6 +15,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
 
 app = Flask(__name__, static_folder=STATIC_DIR, static_url_path="/static")
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 
 
 @app.route("/")
@@ -154,11 +155,14 @@ def api_generate():
 @app.route("/api/open-path", methods=["POST"])
 def api_open_path():
     data = request.get_json(force=True)
-    target = (data.get("path") or "").strip()
+    target = os.path.normpath((data.get("path") or "").strip())
     if not target or not os.path.exists(target):
-        return jsonify({"error": "路径不存在"}), 404
+        return jsonify({"error": f"路径不存在: {target}"}), 404
     try:
-        os.startfile(target)
+        if os.path.isdir(target):
+            subprocess.Popen(["explorer", target])
+        else:
+            os.startfile(target)
         return jsonify({"ok": True})
     except Exception as e:
         return jsonify({"error": str(e)}), 500

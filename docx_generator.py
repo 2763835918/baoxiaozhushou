@@ -13,6 +13,8 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 from PIL import Image
 
+from pdf_parser import _pdf_lock
+
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_PATH = os.path.join(APP_DIR, "templates_doc", "travel_template.docx")
 
@@ -88,16 +90,18 @@ def _file_to_pil_pages(filepath: str, dpi: int = 200) -> List[Image.Image]:
     ext = os.path.splitext(filepath)[1].lower()
     images: List[Image.Image] = []
     if ext == ".pdf":
-        with pymupdf.open(filepath) as doc:
-            for page in doc:
-                pix = page.get_pixmap(dpi=dpi)
-                img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
-                images.append(img)
+        with _pdf_lock:
+            with pymupdf.open(filepath) as doc:
+                png_list = [page.get_pixmap(dpi=dpi).tobytes("png") for page in doc]
+        for b in png_list:
+            images.append(Image.open(io.BytesIO(b)).convert("RGB"))
     else:
         img = Image.open(filepath)
         # Apply EXIF orientation if present
         try:
-            from PIL import ImageOps
+            from PIL import Image
+
+from pdf_parser import _pdf_lockOps
             img = ImageOps.exif_transpose(img)
         except Exception:
             pass

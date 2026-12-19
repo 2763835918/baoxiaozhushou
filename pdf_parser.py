@@ -30,6 +30,7 @@ THIRD_PARTY_PLATFORMS = ("美团", "携程", "飞猪", "同程", "去哪儿", "�
 
 _ocr_engine = None
 _ocr_lock = threading.Lock()
+_pdf_lock = threading.Lock()
 
 
 def _get_ocr_engine():
@@ -47,14 +48,16 @@ def _ocr_image_file(filepath: str) -> List[str]:
     try:
         ext = os.path.splitext(filepath)[1].lower()
         if ext == ".pdf":
-            with pymupdf.open(filepath) as doc:
-                if len(doc) == 0:
-                    return []
-                txt = doc[0].get_text("text").strip()
-                if len(txt) >= 15:
-                    return [ln.strip() for ln in txt.splitlines() if ln.strip()]
-                pix = doc[0].get_pixmap(dpi=130)
-                img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+            with _pdf_lock:
+                with pymupdf.open(filepath) as doc:
+                    if len(doc) == 0:
+                        return []
+                    txt = doc[0].get_text("text").strip()
+                    if len(txt) >= 15:
+                        return [ln.strip() for ln in txt.splitlines() if ln.strip()]
+                    pix = doc[0].get_pixmap(dpi=130)
+                    png_bytes = pix.tobytes("png")
+            img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
         else:
             img = Image.open(filepath)
             try:
@@ -221,9 +224,10 @@ def parse_invoice_file(filepath: str) -> Dict[str, Any]:
     text = ""
     if ext == ".pdf":
         try:
-            with pymupdf.open(filepath) as doc:
-                page_count = len(doc)
-                text = "\n".join(page.get_text("text") for page in doc).strip()
+            with _pdf_lock:
+                with pymupdf.open(filepath) as doc:
+                    page_count = len(doc)
+                    text = "\n".join(page.get_text("text") for page in doc).strip()
         except Exception:
             text = ""
 
@@ -432,8 +436,9 @@ def _classify_mixed_file(filepath: str) -> Tuple[str, Optional[List[str]]]:
     if ext == ".pdf":
         text = ""
         try:
-            with pymupdf.open(filepath) as doc:
-                text = "\n".join(page.get_text("text") for page in doc).strip()
+            with _pdf_lock:
+                with pymupdf.open(filepath) as doc:
+                    text = "\n".join(page.get_text("text") for page in doc).strip()
         except Exception:
             text = ""
 
@@ -786,8 +791,9 @@ def scan_folder(folder_path: str) -> Dict[str, Any]:
             page_count = 1
             if ext == ".pdf":
                 try:
-                    with pymupdf.open(fp) as doc:
-                        page_count = len(doc)
+                    with _pdf_lock:
+                        with pymupdf.open(fp) as doc:
+                            page_count = len(doc)
                 except Exception:
                     pass
             raw_invoice_items.append(
@@ -846,10 +852,11 @@ def scan_folder(folder_path: str) -> Dict[str, Any]:
 def render_file_to_png_bytes(filepath: str, page_index: int = 0, dpi: int = 120) -> Tuple[bytes, str]:
     ext = os.path.splitext(filepath)[1].lower()
     if ext == ".pdf":
-        with pymupdf.open(filepath) as doc:
-            page = doc[min(page_index, len(doc) - 1)]
-            pix = page.get_pixmap(dpi=dpi)
-            return pix.tobytes("png"), "image/png"
+        with _pdf_lock:
+            with pymupdf.open(filepath) as doc:
+                page = doc[min(page_index, len(doc) - 1)]
+                pix = page.get_pixmap(dpi=dpi)
+                return pix.tobytes("png"), "image/png"
     else:
         with open(filepath, "rb") as f:
             data = f.read()
