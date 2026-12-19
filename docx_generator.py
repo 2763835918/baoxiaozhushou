@@ -326,79 +326,135 @@ def generate_reimbursement_package(payload: Dict[str, Any]) -> Dict[str, Any]:
     _set_cell_lines(tbl.cell(8, 1), [remark])
 
     # 2. Append strictly paginated evidence pages
-    # Order: transport items first, then hotel items
+    # Order: transport groups first, then hotel groups.
+    # Items sharing any payment screenshot or proof (e.g. connecting train tickets or same-hotel invoices)
+    # are grouped together so each group follows the exact order:
+    #   (1) Order screenshots -> Payment records (front)
+    #   (2) Invoices (strictly 1 page per invoice)
+    #   (3) Proofs (strictly 1 page per proof, at the end)
     ordered_items = transport_items + hotel_items
     page_counter = 1  # Page 1 is the table
 
-    # Track last occurrence index for each payment & proof path so shared items
-    # (e.g. 12306 connecting tickets or 2 invoices from same hotel sharing 1 proof) are emitted ONCE
-    last_pay_idx: Dict[str, int] = {}
-    pay_titles: Dict[str, List[str]] = {}
-    last_proof_idx: Dict[str, int] = {}
-    for idx, it in enumerate(ordered_items):
-        t = (it.get("title") or it.get("filename") or f"项目{idx + 1}").strip()
-        for p in it.get("payments", []):
-            pp = p.get("path", "")
-            if pp:
-                last_pay_idx[pp] = idx
-                pay_titles.setdefault(pp, []).append(t)
-        for prf in it.get("proofs", []):
-            prp = prf.get("path", "")
-            if prp:
-                last_proof_idx[prp] = idx
+    def _is_order_shot(p: Dict[str, Any]) -> bool:
+        if "is_order" in p:
+            return bool(p["is_order"])
+        txt = p.get("ocr_text") or ""
+        is_bill = any(k in txt for k in ("账单详情", "全部账单", "商户全称", "收款方全称", "付款方式", "当前状态"))
+        return (not is_bill) and any(
+            k in txt for k in ("订单详情", "本人车票", "酒店订单", "已评价", "再次预订", "预订确认号", "经停站", "发车时间", "已出票")
+        )
 
-    emitted_payments = set()
-    emitted_proofs = set()
+    def _group_items(cat_items: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+        n = len(cat_items)
+        if n == 0:
+            return []
+        parent = list(range(n))
 
-    for idx, it in enumerate(ordered_items):
-        cat_label = "交通" if it.get("category") == "transport" else "住宿"
-        title = (it.get("title") or it.get("filename") or f"项目{idx + 1}").strip()
-        amt_str = f"（¥{fmt_money(it['amount'])}）" if it.get("amount") not in (None, "") else ""
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
 
-        # 2a. Invoice page(s) — strictly 1 invoice page per Word page
-        inv_path = it.get("path", "")
-        if inv_path and os.path.isfile(inv_path):
-            inv_imgs = _file_to_pil_pages(inv_path, dpi=220)
-            for p_i, img in enumerate(inv_imgs):
-                p_suffix = "" if len(inv_imgs) == 1 else f" - 第{p_i + 1}页"
-                _add_single_page_image(doc, f"【{cat_label}发票】{title}{amt_str}{p_suffix}", img)
-                page_counter += 1
+        def union(a: int, b: int):
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
 
-        # 2b. Bound proof page(s) — strictly 1 proof page per Word page (deduplicated if shared)
-        for prf in it.get("proofs", []):
-            prf_path = prf.get("path", "")
-            prf_title = (prf.get("title") or prf.get("filename") or "证明").strip()
-            if prf_path and os.path.isfile(prf_path) and prf_path not in emitted_proofs and last_proof_idx.get(prf_path) == idx:
-                emitted_proofs.add(prf_path)
-                prf_imgs = _file_to_pil_pages(prf_path, dpi=220)
-                for p_i, img in enumerate(prf_imgs):
-                    p_suffix = "" if len(prf_imgs) == 1 else f" - 第{p_i + 1}页"
-                    _add_single_page_image(doc, f"【证明】{title} - {prf_title}{p_suffix}", img)
+        seen_asset: Dict[str, int] = {}
+        for i, it in enumerate(cat_items):
+            for p in it.get("payments", []):
+                pp = p.get("path", "")
+                if pp:
+                    if pp in seen_asset:
+                        union(seen_asset[pp], i)
+                    else:
+                        seen_asset[pp] = i
+            for prf in it.get("proofs", []):
+                prp = prf.get("path", "")
+                if prp:
+                    if prp in seen_asset:
+                        union(seen_asset[prp], i)
+                    else:
+                        seen_asset[prp] = i
+
+        buckets: Dict[int, List[Dict[str, Any]]] = {}
+        for i, it in enumerate(cat_items):
+            buckets.setdefault(find(i), []).append(it)
+        return [buckets[k] for k in sorted(buckets.keys())]
+
+    all_groups = _group_items(transport_items) + _group_items(hotel_items)
+
+    for grp in all_groups:
+        cat_label = "交通" if grp[0].get("category") == "transport" else "住宿"
+        grp_titles = [(it.get("title") or it.get("filename") or "").strip() for it in grp]
+        grp_label = " + ".join(t for t in grp_titles if t) or cat_label
+
+        # Collect unique payments in this group, sorted: order screenshots first, payment bills second
+        seen_p = set()
+        grp_payments: List[Dict[str, Any]] = []
+        for it in grp:
+            for p in it.get("payments", []):
+                pp = p.get("path", "")
+                if pp and pp not in seen_p and os.path.isfile(pp):
+                    seen_p.add(pp)
+                    grp_payments.append(p)
+        grp_payments.sort(key=lambda p: (0 if _is_order_shot(p) else 1))
+
+        # Collect unique proofs in this group
+        seen_prf = set()
+        grp_proofs: List[Dict[str, Any]] = []
+        for it in grp:
+            for prf in it.get("proofs", []):
+                prp = prf.get("path", "")
+                if prp and prp not in seen_prf and os.path.isfile(prp):
+                    seen_prf.add(prp)
+                    grp_proofs.append(prf)
+
+        # (1) Orders & Payment records FIRST
+        if grp_payments:
+            has_order = any(_is_order_shot(p) for p in grp_payments)
+            has_bill = any(not _is_order_shot(p) for p in grp_payments)
+            if has_order and has_bill:
+                pay_prefix = "订单与支付记录"
+            elif has_order:
+                pay_prefix = "订单记录"
+            else:
+                pay_prefix = "支付记录"
+            pay_paths = [p["path"] for p in grp_payments]
+            _add_payment_pages(doc, f"【{pay_prefix}】{grp_label}", pay_paths)
+            page_counter += (len(pay_paths) + 5) // 6
+
+        # (2) Invoices SECOND — strictly 1 invoice page per Word page
+        for idx, it in enumerate(grp, start=1):
+            title = (it.get("title") or it.get("filename") or f"项目{idx}").strip()
+            amt_str = f"（¥{fmt_money(it['amount'])}）" if it.get("amount") not in (None, "") else ""
+            inv_path = it.get("path", "")
+            if inv_path and os.path.isfile(inv_path):
+                inv_imgs = _file_to_pil_pages(inv_path, dpi=220)
+                for p_i, img in enumerate(inv_imgs):
+                    p_suffix = "" if len(inv_imgs) == 1 else f" - 第{p_i + 1}页"
+                    _add_single_page_image(doc, f"【{cat_label}发票】{title}{amt_str}{p_suffix}", img)
                     page_counter += 1
 
-        # 2c. Bound payment screenshots ready to emit at this item
-        ready_pay_paths = []
-        combined_labels = []
-        for p in it.get("payments", []):
-            pp = p.get("path", "")
-            if pp and pp not in emitted_payments and last_pay_idx.get(pp) == idx:
-                ready_pay_paths.append(pp)
-                emitted_payments.add(pp)
-                if len(pay_titles.get(pp, [])) > 1:
-                    combined_labels = pay_titles[pp]
+        # (3) Proofs LAST — strictly 1 proof page per Word page
+        for prf in grp_proofs:
+            prf_path = prf.get("path", "")
+            prf_title = (prf.get("title") or prf.get("filename") or "证明").strip()
+            prf_imgs = _file_to_pil_pages(prf_path, dpi=220)
+            for p_i, img in enumerate(prf_imgs):
+                p_suffix = "" if len(prf_imgs) == 1 else f" - 第{p_i + 1}页"
+                _add_single_page_image(doc, f"【证明】{grp_label} - {prf_title}{p_suffix}", img)
+                page_counter += 1
 
-        if ready_pay_paths:
-            if combined_labels:
-                pay_heading = f"【支付记录】{' + '.join(combined_labels)}（合并支付）"
-            else:
-                pay_heading = f"【支付记录】{title}{amt_str}"
-            _add_payment_pages(doc, pay_heading, ready_pay_paths)
-            page_counter += (len(ready_pay_paths) + 5) // 6
-
-    # 2d. Any unassigned payment screenshots (if user chose to include them)
-    unassigned_paths = [p.get("path", "") for p in unassigned_payments if p.get("path")]
+    # Any unassigned payment screenshots (if user chose to include them)
+    unassigned_sorted = sorted(
+        [p for p in unassigned_payments if p.get("path") and os.path.isfile(p.get("path", ""))],
+        key=lambda p: (0 if _is_order_shot(p) else 1),
+    )
+    unassigned_paths = [p["path"] for p in unassigned_sorted]
     if unassigned_paths:
-        _add_payment_pages(doc, "【其他支付记录】", unassigned_paths)
+        _add_payment_pages(doc, "【其他订单与支付记录】", unassigned_paths)
         page_counter += (len(unassigned_paths) + 5) // 6
 
     # 3. Standard naming: 姓名-学号-YYYYMMDD-地点-老师-总金额

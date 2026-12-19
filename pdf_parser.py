@@ -395,11 +395,21 @@ def _parse_payment_from_lines(filepath: str, pay_id: str, lines: List[str]) -> D
             year = m_y.group(1) if m_y else ""
         travel_dates = _travel_dates_from_lines(lines, year)
 
+    # Distinguish order screenshot (12306/hotel/flight order) vs payment bill detail (-xxx.xx / 账单详情 / 商户全称)
+    is_bill = bool(neg_amounts) or any(
+        k in full_text for k in ("账单详情", "全部账单", "商户全称", "收款方全称", "付款方式", "收单机构", "当前状态")
+    )
+    is_order = (not is_bill) and (
+        is_ticket_order
+        or any(k in full_text for k in ("订单详情", "酒店订单", "已评价", "再次预订", "预订确认号", "开发票", "入住", "离店", "已出票"))
+    )
+
     return {
         "id": pay_id,
         "filename": filename,
         "path": filepath,
         "ext": ext,
+        "is_order": is_order,
         "ocr_category": category,
         "ocr_amount": primary_amount,
         "ocr_amounts": amounts,
