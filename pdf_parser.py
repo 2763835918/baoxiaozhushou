@@ -1,8 +1,11 @@
+import base64
 import io
 import itertools
 import os
 import re
 import threading
+import xml.etree.ElementTree as ET
+import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -11,7 +14,8 @@ from PIL import Image, ImageOps
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 PDF_EXTS = {".pdf"}
-SUPPORTED_EXTS = IMAGE_EXTS | PDF_EXTS
+OFD_EXTS = {".ofd"}
+SUPPORTED_EXTS = IMAGE_EXTS | PDF_EXTS | OFD_EXTS
 
 PROOF_KEYWORDS = ("证明", "说明", "情况", "收款", "代付", "一致")
 PROOF_TEXT_KEYWORDS = ("特此证明", "情况说明", "收款证明", "开票证明", "一致性说明", "委托收款", "代收款", "兹证明")
@@ -31,6 +35,87 @@ THIRD_PARTY_PLATFORMS = ("美团", "携程", "飞猪", "同程", "去哪儿", "�
 _ocr_engine = None
 _ocr_lock = threading.Lock()
 _pdf_lock = threading.Lock()
+_ofd_pdf_cache: Dict[Tuple[str, float], bytes] = {}
+
+
+def _extract_ofd_text(filepath: str) -> Tuple[str, int]:
+    """Fast XML text extraction from an OFD archive (ZIP + XML)."""
+    texts: List[str] = []
+    page_count = 0
+    try:
+        with zipfile.ZipFile(filepath, "r") as z:
+            xml_names = sorted(z.namelist())
+            for name in xml_names:
+                low = name.lower()
+                if low.endswith("content.xml") and "page" in low:
+                    page_count += 1
+                if low.endswith(".xml") and ("content.xml" in low or "customtag" in low):
+                    try:
+                        root = ET.fromstring(z.read(name))
+                        for el in root.iter():
+                            if el.tag.endswith("TextCode") and el.text and el.text.strip():
+                                texts.append(el.text.strip())
+                    except Exception:
+                        pass
+    except Exception:
+        return "", 1
+    # Merge split station suffix lines like ["西安北", "站"] -> ["西安北站"]
+    merged: List[str] = []
+    for t in texts:
+        if t == "站" and merged and not merged[-1].endswith("站") and len(merged[-1]) <= 8:
+            merged[-1] = merged[-1] + "站"
+        else:
+            merged.append(t)
+    return "\n".join(merged), max(1, page_count)
+
+
+def _ofd_to_pdf_bytes(filepath: str) -> bytes:
+    """Convert an OFD file to PDF bytes using easyofd (cached by path+mtime)."""
+    mtime = os.path.getmtime(filepath) if os.path.isfile(filepath) else 0.0
+    key = (filepath, mtime)
+    if key in _ofd_pdf_cache:
+        return _ofd_pdf_cache[key]
+
+    from easyofd.ofd import OFD
+
+    def _convert(raw_bytes: bytes) -> bytes:
+        b64 = base64.b64encode(raw_bytes).decode("utf-8")
+        ofd = OFD()
+        try:
+            ofd.read(b64, save_xml=False)
+            return ofd.to_pdf()
+        finally:
+            try:
+                ofd.del_data()
+            except Exception:
+                pass
+
+    with open(filepath, "rb") as f:
+        raw = f.read()
+
+    with _pdf_lock:
+        if key in _ofd_pdf_cache:
+            return _ofd_pdf_cache[key]
+        try:
+            pdf_bytes = _convert(raw)
+        except Exception:
+            # Strip digital signature XML if easyofd fails on SignedValue
+            buf = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(raw), "r") as zin, zipfile.ZipFile(buf, "w") as zout:
+                for item in zin.infolist():
+                    if "sign" in item.filename.lower():
+                        continue
+                    data = zin.read(item.filename)
+                    if item.filename.lower().endswith("ofd.xml"):
+                        txt = data.decode("utf-8", errors="ignore")
+                        txt = re.sub(r"<[^>]*Signatures[^>]*>.*?</[^>]*Signatures>", "", txt, flags=re.S)
+                        data = txt.encode("utf-8")
+                    zout.writestr(item, data)
+            pdf_bytes = _convert(buf.getvalue())
+        if len(_ofd_pdf_cache) > 64:
+            _ofd_pdf_cache.clear()
+        _ofd_pdf_cache[key] = pdf_bytes
+        return pdf_bytes
 
 
 def _get_ocr_engine():
@@ -278,6 +363,8 @@ def parse_invoice_file(filepath: str) -> Dict[str, Any]:
                     text = "\n".join(page.get_text("text") for page in doc).strip()
         except Exception:
             text = ""
+    elif ext == ".ofd":
+        text, page_count = _extract_ofd_text(filepath)
 
     if any(kw in stem for kw in PROOF_KEYWORDS):
         return {
@@ -490,7 +577,15 @@ def _classify_mixed_file(filepath: str) -> Tuple[str, Optional[List[str]]]:
     if any(kw in stem for kw in ("支付", "付款", "账单", "交易")):
         return "payment", None
 
-    # 2. PDF files: fast text inspection first
+    # 2. PDF / OFD files: fast text inspection first
+    if ext == ".ofd":
+        text, _ = _extract_ofd_text(filepath)
+        if any(kw in text for kw in TRAIN_KEYWORDS + FLIGHT_KEYWORDS + INVOICE_TEXT_KEYWORDS):
+            return "invoice", None
+        if any(kw in text for kw in PAYMENT_TEXT_KEYWORDS):
+            return "payment", [ln.strip() for ln in text.splitlines() if ln.strip()]
+        return "invoice", None
+
     if ext == ".pdf":
         text = ""
         try:
@@ -912,6 +1007,13 @@ def render_file_to_png_bytes(filepath: str, page_index: int = 0, dpi: int = 120)
     if ext == ".pdf":
         with _pdf_lock:
             with pymupdf.open(filepath) as doc:
+                page = doc[min(page_index, len(doc) - 1)]
+                pix = page.get_pixmap(dpi=dpi)
+                return pix.tobytes("png"), "image/png"
+    elif ext == ".ofd":
+        pdf_bytes = _ofd_to_pdf_bytes(filepath)
+        with _pdf_lock:
+            with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
                 page = doc[min(page_index, len(doc) - 1)]
                 pix = page.get_pixmap(dpi=dpi)
                 return pix.tobytes("png"), "image/png"

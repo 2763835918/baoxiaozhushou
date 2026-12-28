@@ -13,7 +13,7 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 from PIL import Image
 
-from pdf_parser import _pdf_lock
+from pdf_parser import _ofd_to_pdf_bytes, _pdf_lock
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_PATH = os.path.join(APP_DIR, "templates_doc", "travel_template.docx")
@@ -92,6 +92,13 @@ def _file_to_pil_pages(filepath: str, dpi: int = 200) -> List[Image.Image]:
     if ext == ".pdf":
         with _pdf_lock:
             with pymupdf.open(filepath) as doc:
+                png_list = [page.get_pixmap(dpi=dpi).tobytes("png") for page in doc]
+        for b in png_list:
+            images.append(Image.open(io.BytesIO(b)).convert("RGB"))
+    elif ext == ".ofd":
+        pdf_bytes = _ofd_to_pdf_bytes(filepath)
+        with _pdf_lock:
+            with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
                 png_list = [page.get_pixmap(dpi=dpi).tobytes("png") for page in doc]
         for b in png_list:
             images.append(Image.open(io.BytesIO(b)).convert("RGB"))

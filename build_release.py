@@ -26,7 +26,7 @@ AUTO_SETUP_BAT = "\r\n".join(
         "",
         'set "VENV_PY=%~dp0.venv\\Scripts\\python.exe"',
         'if exist "!VENV_PY!" (',
-        '    "!VENV_PY!" -c "import flask, waitress, docx, pymupdf, PIL, rapidocr_onnxruntime" >nul 2>&1',
+        '    "!VENV_PY!" -c "import flask, waitress, docx, pymupdf, PIL, rapidocr_onnxruntime, easyofd" >nul 2>&1',
         "    if !errorlevel! equ 0 goto :RUN_APP",
         ")",
         "",
