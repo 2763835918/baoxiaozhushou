@@ -20,8 +20,8 @@ PAYMENT_TEXT_KEYWORDS = (
     "付款方式", "当前状态", "收单机构", "全部账单", "本人车票", "已评价", "再次预订", "交易详情",
 )
 INVOICE_TEXT_KEYWORDS = ("电子发票", "发票号码", "价税合计", "国家税务总局", "铁路电子客票", "电子客票号", "购买方", "销售方")
-TRAIN_KEYWORDS = ("铁路电子客票", "电子客票号", "12306", "二等座", "一等座", "商务座", "硬卧", "软卧")
-FLIGHT_KEYWORDS = ("航空运输电子客票", "行程单", "民航发展基金", "燃油附加费", "航班号", "机票")
+TRAIN_KEYWORDS = ("铁路电子客票", "中国铁路", "12306", "二等座", "一等座", "商务座", "硬卧", "软卧")
+FLIGHT_KEYWORDS = ("航空运输电子客票", "行程单", "民航发展基金", "燃油附加费", "航班号", "机票", "承运人")
 HOTEL_KEYWORDS = ("住宿", "酒店", "宾馆", "旅馆", "民宿", "旅店", "客房")
 
 PAY_TRANSPORT_KEYWORDS = ("中国铁路", "中铁网络", "12306", "铁路", "火车", "航空", "机票", "航旅", "国航", "东航", "南航", "海航")
@@ -156,19 +156,67 @@ def _parse_train_ticket(text: str, filename: str) -> Dict[str, Any]:
 
 
 def _parse_flight_ticket(text: str, filename: str) -> Dict[str, Any]:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+    # 1. Extract amounts: aviation e-tickets use "CNY 620.00" (and occasionally ¥ / ￥ / RMB)
     amounts = _extract_amounts(text)
+    for m in re.findall(r"(?:CNY|RMB)\s*(\d+(?:\.\d{1,2})?)", text, flags=re.IGNORECASE):
+        try:
+            amounts.append(float(m))
+        except ValueError:
+            pass
     amount = _fmt_num(max(amounts)) if amounts else None
-    ds = _extract_dates(text)
-    travel_date = ds[0] if ds else ""
-    title = os.path.splitext(filename)[0]
+
+    # 2. Extract actual flight date (adjacent to HH:MM departure time), not 填开日期 (issue date)
+    travel_date = ""
+    for i, ln in enumerate(lines):
+        m_d = re.search(r"(20\d{2})年(\d{1,2})月(\d{1,2})日", ln)
+        if not m_d:
+            m_d = re.search(r"(20\d{2})-(\d{1,2})-(\d{1,2})", ln)
+        if m_d:
+            # Check if next line (or same line) has HH:MM departure time
+            next_ln = lines[i + 1] if i + 1 < len(lines) else ""
+            if re.search(r"\b\d{2}:\d{2}\b", ln) or re.fullmatch(r"\d{2}:\d{2}", next_ln):
+                travel_date = f"{m_d.group(1)}-{int(m_d.group(2)):02d}-{int(m_d.group(3)):02d}"
+                break
+    if not travel_date:
+        # In Chinese aviation e-tickets, 填开日期 appears before flight date; prefer the last date
+        ds = _extract_dates(text)
+        if ds:
+            travel_date = ds[-1]
+
+    # 3. Extract flight number (e.g. JD5510, MU2377, CZ3207, 9C8888, 3U8888)
+    flight_no = ""
+    for ln in lines:
+        if re.fullmatch(r"(?:[A-Z]{2}|[A-Z]\d|\d[A-Z])\d{3,4}", ln):
+            flight_no = ln
+            break
+    if not flight_no:
+        m_fn = re.search(r"(?<![A-Za-z0-9])((?:MU|CA|CZ|HU|JD|ZH|MF|SC|3U|9C|HO|FM|KN|GS|PN|EU|GJ|TV|QW|DR|DZ|AQ|GY|RY|UQ|Y8)\d{3,4})(?![0-9])", text)
+        if m_fn:
+            flight_no = m_fn.group(1)
+
+    # 4. Extract airline seller
+    seller = "航空客票"
+    for ln in lines:
+        if "航空" in ln and ("公司" in ln or "有限" in ln) and len(ln) <= 40:
+            seller = ln
+            break
+
+    # 5. Clean title
+    stem = os.path.splitext(filename)[0]
+    title = stem
+    if (stem.startswith("dzfp_") or re.fullmatch(r"\d{8,}", stem)) and flight_no:
+        title = f"机票 ({flight_no})"
+
     return {
         "category": "transport",
         "title": title,
         "route": "",
-        "train_no": "",
+        "train_no": flight_no,
         "date": travel_date,
         "amount": amount,
-        "seller": "航空客票",
+        "seller": seller,
     }
 
 
@@ -245,13 +293,13 @@ def parse_invoice_file(filepath: str) -> Dict[str, Any]:
             "needs_proof": False,
         }
 
-    if any(kw in text for kw in TRAIN_KEYWORDS):
-        info = _parse_train_ticket(text, filename)
+    if any(kw in text for kw in FLIGHT_KEYWORDS) or any(kw in stem for kw in ("机票", "航班", "航空")):
+        info = _parse_flight_ticket(text, filename)
         info.update({"filename": filename, "path": filepath, "ext": ext, "page_count": page_count, "needs_proof": False})
         return info
 
-    if any(kw in text for kw in FLIGHT_KEYWORDS) or any(kw in stem for kw in ("机票", "航班", "航空")):
-        info = _parse_flight_ticket(text, filename)
+    if any(kw in text for kw in TRAIN_KEYWORDS):
+        info = _parse_train_ticket(text, filename)
         info.update({"filename": filename, "path": filepath, "ext": ext, "page_count": page_count, "needs_proof": False})
         return info
 
