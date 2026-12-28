@@ -322,6 +322,7 @@ function renderInvoices() {
     };
 
     const missingProof = inv.needs_proof && (!inv.proof_ids || inv.proof_ids.length === 0);
+    const missingPayment = !inv.payment_ids || inv.payment_ids.length === 0;
 
     const boundProofChips = (inv.proof_ids || [])
       .map((pid) => {
@@ -359,7 +360,8 @@ function renderInvoices() {
           </div>
           <div class="inv-meta-row">
             <span title="${inv.filename}">📄 ${inv.filename}</span>
-            <div style="display:flex;align-items:center;gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              ${missingPayment ? `<span class="badge badge-warn">⚠️ 缺少支付记录</span>` : ""}
               ${missingProof ? `<span class="badge badge-warn">⚠️ 缺少证明</span>` : ""}
               <label class="proof-check">
                 <input type="checkbox" data-field="needs_proof" data-inv="${inv.id}" ${inv.needs_proof ? "checked" : ""} />
@@ -549,9 +551,13 @@ function updateTotalsAndPreview() {
 
   // Warnings
   const warnings = [];
+  const missingPayments = state.invoices.filter((i) => !i.payment_ids || !i.payment_ids.length);
+  if (missingPayments.length) {
+    warnings.push(`⚠️ 有 ${missingPayments.length} 张发票缺少支付记录：${missingPayments.map((i) => i.title || i.filename).join("、")}`);
+  }
   const missingProofs = state.invoices.filter((i) => i.needs_proof && (!i.proof_ids || !i.proof_ids.length));
   if (missingProofs.length) {
-    warnings.push(`⚠️ 有 ${missingProofs.length} 张发票标记了「需要证明」但尚未绑定证明文件：${missingProofs.map((i) => i.title).join("、")}`);
+    warnings.push(`⚠️ 有 ${missingProofs.length} 张发票标记了「需要证明」但尚未绑定证明文件：${missingProofs.map((i) => i.title || i.filename).join("、")}`);
   }
   const boundPaySet = new Set(state.invoices.flatMap((i) => i.payment_ids || []));
   const unboundPayCount = state.payments.filter((p) => !boundPaySet.has(p.id)).length;
