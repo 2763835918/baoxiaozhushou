@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 from PIL import Image
 
 from docx_generator import eval_subsidy_expr, generate_reimbursement_package
-from pdf_parser import _auto_match_payments, _parse_flight_ticket, _infer_trip_metadata
+from pdf_parser import _auto_match_payments, _has_breakfast, _infer_trip_metadata, _parse_flight_ticket
 
 
 class TestSubsidyFormula(unittest.TestCase):
@@ -54,6 +54,14 @@ class TestFlightAndTripInference(unittest.TestCase):
         self.assertEqual(meta["start_date"], "2026-12-23")
         self.assertEqual(meta["end_date"], "2026-12-28")
         self.assertEqual(meta["days"], 6)
+
+    def test_breakfast_detection(self):
+        self.assertTrue(_has_breakfast("豪华大床房 含双早 2026-12-20"))
+        self.assertTrue(_has_breakfast("高级大床房 含单早"))
+        self.assertTrue(_has_breakfast("订单包含免费早餐"))
+        self.assertFalse(_has_breakfast("豪华大床房 不含早 2026-12-20"))
+        self.assertFalse(_has_breakfast("商务标间 无早餐"))
+        self.assertFalse(_has_breakfast("无早 1间1晚"))
 
     def test_flight_payments_auto_binding(self):
         invs = [

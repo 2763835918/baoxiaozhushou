@@ -295,6 +295,38 @@ function convertInvoiceToProof(invId) {
   renderAll();
 }
 
+function invoiceRequiresPayment(inv) {
+  const amt = Number(inv.amount) || 0;
+  if (amt >= 500) return true;
+  // Same seller + same date cumulative >= 500
+  const seller = (inv.seller || "").trim();
+  const date = (inv.date || "").trim();
+  if (seller && date) {
+    const groupSum = state.invoices
+      .filter((x) => (x.seller || "").trim() === seller && (x.date || "").trim() === date)
+      .reduce((acc, x) => acc + (Number(x.amount) || 0), 0);
+    if (groupSum >= 500) return true;
+  }
+  return false;
+}
+
+function invoiceHasBreakfast(inv) {
+  if (inv.has_breakfast) return true;
+  return (inv.payment_ids || []).some((pid) => {
+    const p = state.payments.find((x) => x.id === pid);
+    return p && p.has_breakfast;
+  });
+}
+
+function deductBreakfast20() {
+  const el = $("fSubsidyFormula");
+  if (!el) return;
+  const cur = el.value.trim() || `${fmtMoney(Number($("fSubsidyRate").value || 180))}*${Math.max(1, parseInt($("fDays").value || "1", 10))}`;
+  el.value = `${cur}-20`;
+  state.subsidyCustom = true;
+  updateTotalsAndPreview();
+}
+
 function renderInvoices() {
   const list = $("invoiceList");
   if (!state.invoices.length) {
@@ -323,6 +355,8 @@ function renderInvoices() {
 
     const missingProof = inv.needs_proof && (!inv.proof_ids || inv.proof_ids.length === 0);
     const missingPayment = !inv.payment_ids || inv.payment_ids.length === 0;
+    const mustHavePayment = missingPayment && invoiceRequiresPayment(inv);
+    const hasBreakfast = inv.category === "hotel" && invoiceHasBreakfast(inv);
 
     const boundProofChips = (inv.proof_ids || [])
       .map((pid) => {
@@ -360,9 +394,10 @@ function renderInvoices() {
           </div>
           <div class="inv-meta-row">
             <span title="${inv.filename}">📄 ${inv.filename}</span>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              ${missingPayment ? `<span class="badge badge-warn">⚠️ 缺少支付记录</span>` : ""}
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${mustHavePayment ? `<span class="badge badge-warn">⚠️ 必补支付记录 (≥500元)</span>` : missingPayment ? `<span class="badge badge-muted">可不提供支付记录(&lt;500元)</span>` : ""}
               ${missingProof ? `<span class="badge badge-warn">⚠️ 缺少证明</span>` : ""}
+              ${hasBreakfast ? `<span class="badge badge-amber">🍳 含早餐(可能扣餐补)</span><button type="button" class="btn-mini" data-deduct-bf="1" title="在补助公式末尾追加 -20">−20元</button>` : ""}
               <label class="proof-check">
                 <input type="checkbox" data-field="needs_proof" data-inv="${inv.id}" ${inv.needs_proof ? "checked" : ""} />
                 需要证明
@@ -438,6 +473,13 @@ function renderInvoices() {
     btn.onclick = (e) => {
       e.stopPropagation();
       openZoom(btn.dataset.zoom, btn.dataset.ztitle);
+    };
+  });
+
+  list.querySelectorAll("[data-deduct-bf]").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      deductBreakfast20();
     };
   });
 }
@@ -551,9 +593,13 @@ function updateTotalsAndPreview() {
 
   // Warnings
   const warnings = [];
-  const missingPayments = state.invoices.filter((i) => !i.payment_ids || !i.payment_ids.length);
-  if (missingPayments.length) {
-    warnings.push(`⚠️ 有 ${missingPayments.length} 张发票缺少支付记录：${missingPayments.map((i) => i.title || i.filename).join("、")}`);
+  const mustPayMissing = state.invoices.filter((i) => (!i.payment_ids || !i.payment_ids.length) && invoiceRequiresPayment(i));
+  if (mustPayMissing.length) {
+    warnings.push(`⚠️ 有 ${mustPayMissing.length} 张 ≥500元 发票必补支付记录：${mustPayMissing.map((i) => i.title || i.filename).join("、")}`);
+  }
+  const bfHotels = state.invoices.filter((i) => i.category === "hotel" && invoiceHasBreakfast(i));
+  if (bfHotels.length) {
+    warnings.push(`🍳 检测到 ${bfHotels.length} 笔住宿含早餐（可能扣餐补，可点卡片「−20元」或更换无早截图）：${bfHotels.map((i) => i.title || i.filename).join("、")}`);
   }
   const missingProofs = state.invoices.filter((i) => i.needs_proof && (!i.proof_ids || !i.proof_ids.length));
   if (missingProofs.length) {

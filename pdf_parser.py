@@ -305,6 +305,14 @@ def _parse_flight_ticket(text: str, filename: str) -> Dict[str, Any]:
     }
 
 
+def _has_breakfast(text: str) -> bool:
+    """Detect whether hotel invoice or order screenshot mentions included breakfast, excluding '不含早'/'无早'."""
+    if not text:
+        return False
+    cleaned = re.sub(r"(?:不含早|不含早餐|无早餐|无早|不带早|没有早餐)", "", text)
+    return bool(re.search(r"(?:含[一二两单双\d]*早|赠[一二两单双\d]*早|免费早餐|双早|单早|早餐)", cleaned))
+
+
 def _parse_hotel_invoice(text: str, filename: str) -> Dict[str, Any]:
     amount = None
     m_total = re.search(r"[圆元整角分]\s*[￥¥]\s*(\d+(?:\.\d{1,2})?)", text)
@@ -345,6 +353,7 @@ def _parse_hotel_invoice(text: str, filename: str) -> Dict[str, Any]:
         "date": inv_date,
         "amount": amount,
         "seller": seller,
+        "has_breakfast": _has_breakfast(text),
     }
 
 
@@ -545,6 +554,7 @@ def _parse_payment_from_lines(filepath: str, pay_id: str, lines: List[str]) -> D
         "path": filepath,
         "ext": ext,
         "is_order": is_order,
+        "has_breakfast": _has_breakfast(full_text),
         "ocr_category": category,
         "ocr_amount": primary_amount,
         "ocr_amounts": amounts,
