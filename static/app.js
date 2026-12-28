@@ -5,7 +5,29 @@ const state = {
   proofs: [],
   payments: [],
   activeInvoiceId: null,
+  subsidyCustom: false,
 };
+
+function evalSubsidyFormula(expr) {
+  const s = (expr || "")
+    .trim()
+    .replace(/[×＊xX]/g, "*")
+    .replace(/÷/g, "/")
+    .replace(/（/g, "(")
+    .replace(/）/g, ")")
+    .replace(/＋/g, "+")
+    .replace(/－/g, "-")
+    .replace(/元/g, "")
+    .trim();
+  if (!s || !/^[0-9.+\-*/()\s]+$/.test(s)) return null;
+  try {
+    const val = Function(`"use strict"; return (${s});`)();
+    if (typeof val === "number" && isFinite(val) && val >= 0) {
+      return Math.round(val * 100) / 100;
+    }
+  } catch (e) {}
+  return null;
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -205,6 +227,7 @@ async function scanCurrentFolder() {
     showAlert(`✅ 扫描完成${modeTag}！识别到 ${state.invoices.length} 张发票、${state.proofs.length} 份证明、${state.payments.length} 张支付截图，已自动绑定 ${boundCount}/${state.payments.length} 张。`);
 
     // Fill inferred trip metadata
+    state.subsidyCustom = false;
     const meta = data.meta || {};
     if (meta.start_date) $("fStartDate").value = meta.start_date;
     if (meta.end_date) $("fEndDate").value = meta.end_date;
@@ -503,7 +526,12 @@ function updateTotalsAndPreview() {
     .reduce((acc, i) => acc + (Number(i.amount) || 0), 0);
   const days = Math.max(1, parseInt($("fDays").value || "1", 10));
   const rate = Math.max(0, Number($("fSubsidyRate").value || 0));
-  const subsidyTotal = days * rate;
+  const formulaEl = $("fSubsidyFormula");
+  if (!state.subsidyCustom && formulaEl) {
+    formulaEl.value = `${fmtMoney(rate)}*${days}`;
+  }
+  const customVal = formulaEl ? evalSubsidyFormula(formulaEl.value) : null;
+  const subsidyTotal = customVal !== null ? customVal : days * rate;
   const grandTotal = transportTotal + hotelTotal + subsidyTotal;
 
   $("sumTransport").textContent = fmtMoney(transportTotal);
@@ -605,6 +633,7 @@ async function generateAll() {
         end_date: $("fEndDate").value,
         days: Number($("fDays").value || 1),
         subsidy_rate: Number($("fSubsidyRate").value || 180),
+        subsidy_formula: $("fSubsidyFormula") ? $("fSubsidyFormula").value.trim() : "",
         location: $("fLocation").value,
         location_short: $("fLocationShort").value,
         reason: $("fReason").value,
@@ -720,11 +749,28 @@ $("fProjectPreset").onchange = () => {
   $("fProjectFull").value = p.full_name || "";
 };
 
-["fName", "fStudentId", "fTeacher", "fLocation", "fLocationShort", "fDays", "fSubsidyRate"].forEach((id) => {
+["fName", "fStudentId", "fTeacher", "fLocation", "fLocationShort"].forEach((id) => {
   $(id).addEventListener("input", updateTotalsAndPreview);
 });
-$("fStartDate").addEventListener("change", recalcDaysFromDates);
-$("fEndDate").addEventListener("change", recalcDaysFromDates);
+["fDays", "fSubsidyRate"].forEach((id) => {
+  $(id).addEventListener("input", () => {
+    state.subsidyCustom = false;
+    updateTotalsAndPreview();
+  });
+});
+$("fSubsidyFormula").addEventListener("input", () => {
+  const v = $("fSubsidyFormula").value.trim();
+  state.subsidyCustom = v.length > 0;
+  updateTotalsAndPreview();
+});
+$("fStartDate").addEventListener("change", () => {
+  state.subsidyCustom = false;
+  recalcDaysFromDates();
+});
+$("fEndDate").addEventListener("change", () => {
+  state.subsidyCustom = false;
+  recalcDaysFromDates();
+});
 
 $("fName").addEventListener("input", () => {
   const cur = $("fAccountNote").value;

@@ -1,8 +1,10 @@
+import ast
 import io
+import operator
 import os
 import re
 import zipfile
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pymupdf
 from docx import Document
@@ -23,6 +25,46 @@ MAX_SINGLE_WIDTH_CM = 16.6
 MAX_SINGLE_HEIGHT_CM = 22.6  # Leaves plenty of room for title line so 1 item NEVER spills to 2nd page
 MAX_PAY_ROW_WIDTH_CM = 16.4
 MAX_PAY_IMG_HEIGHT_CM = 10.2  # Allows 2 rows of up to 3 screenshots on 1 page without overflow
+
+
+_SAFE_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+}
+
+
+def eval_subsidy_expr(expr: str) -> Optional[float]:
+    """Safely evaluate simple arithmetic subsidy formulas like '180*3+100*1' or '180×3+80'."""
+    s = (expr or "").strip()
+    if not s:
+        return None
+    s = s.replace("×", "*").replace("＊", "*").replace("x", "*").replace("X", "*").replace("÷", "/")
+    s = s.replace("（", "(").replace("）", ")").replace("＋", "+").replace("－", "-").replace("元", "").strip()
+    if not re.fullmatch(r"[0-9.+\-*/()\s]+", s):
+        return None
+
+    def _eval(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            v = _eval(node.operand)
+            return v if isinstance(node.op, ast.UAdd) else -v
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_OPS:
+            left = _eval(node.left)
+            right = _eval(node.right)
+            if isinstance(node.op, ast.Div) and abs(right) < 1e-9:
+                raise ZeroDivisionError()
+            return _SAFE_OPS[type(node.op)](left, right)
+        raise ValueError("Unsupported expression")
+
+    try:
+        tree = ast.parse(s, mode="eval")
+        val = _eval(tree.body)
+        return round(float(val), 2) if val >= 0 else None
+    except Exception:
+        return None
 
 
 def fmt_money(val: float) -> str:
@@ -282,8 +324,20 @@ def generate_reimbursement_package(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     transport_expr, transport_total = _build_amount_expr([it.get("amount") for it in transport_items])
     hotel_expr, hotel_total = _build_amount_expr([it.get("amount") for it in hotel_items])
-    subsidy_total = round(subsidy_rate * days, 2)
-    subsidy_expr = f"{fmt_money(subsidy_rate)}*{days} ={fmt_money(subsidy_total)}元"
+
+    raw_subsidy_formula = (form.get("subsidy_formula") or "").strip()
+    custom_subsidy = eval_subsidy_expr(raw_subsidy_formula) if raw_subsidy_formula else None
+    if custom_subsidy is not None:
+        subsidy_total = custom_subsidy
+        clean_formula = raw_subsidy_formula.replace("×", "*").replace("＊", "*").replace("元", "").strip()
+        if any(op in clean_formula for op in ("+", "-", "*", "/")):
+            subsidy_expr = f"{clean_formula}={fmt_money(subsidy_total)}元"
+        else:
+            subsidy_expr = f"{fmt_money(subsidy_total)}元"
+    else:
+        subsidy_total = round(subsidy_rate * days, 2)
+        subsidy_expr = f"{fmt_money(subsidy_rate)}*{days} ={fmt_money(subsidy_total)}元"
+
     grand_total = round(transport_total + hotel_total + subsidy_total, 2)
     grand_total_str = fmt_money(grand_total)
 
