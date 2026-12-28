@@ -19,8 +19,8 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_PATH = os.path.join(APP_DIR, "templates_doc", "travel_template.docx")
 
 # Safe A4 content box (A4: 21x29.7cm, margins L=1.91 R=1.91 T=2.54 B=1.75 -> 17.18 x 25.41 cm)
-MAX_SINGLE_WIDTH_CM = 16.4
-MAX_SINGLE_HEIGHT_CM = 21.8  # Leaves plenty of room for title line so 1 item NEVER spills to 2nd page
+MAX_SINGLE_WIDTH_CM = 16.6
+MAX_SINGLE_HEIGHT_CM = 22.6  # Leaves plenty of room for title line so 1 item NEVER spills to 2nd page
 MAX_PAY_ROW_WIDTH_CM = 16.4
 MAX_PAY_IMG_HEIGHT_CM = 10.2  # Allows 2 rows of up to 3 screenshots on 1 page without overflow
 
@@ -161,10 +161,12 @@ def _add_section_heading(doc: Document, text: str):
     return p
 
 
-def _add_single_page_image(doc: Document, title: str, img: Image.Image):
+def _add_single_page_image(doc: Document, title: str, img: Image.Image, rotate_if_landscape: bool = False):
     """Strictly put ONE heading + ONE fitted image on its own dedicated page."""
     doc.add_page_break()
     _add_section_heading(doc, title)
+    if rotate_if_landscape and img.width > img.height:
+        img = img.rotate(90, expand=True)
     w_cm, h_cm = _fit_size_cm(img.width, img.height, MAX_SINGLE_WIDTH_CM, MAX_SINGLE_HEIGHT_CM)
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -433,6 +435,7 @@ def generate_reimbursement_package(payload: Dict[str, Any]) -> Dict[str, Any]:
             page_counter += (len(pay_paths) + 5) // 6
 
         # (2) Invoices SECOND — strictly 1 invoice page per Word page
+        rotate_inv = bool(options.get("rotate_invoice_landscape", True))
         for idx, it in enumerate(grp, start=1):
             title = (it.get("title") or it.get("filename") or f"项目{idx}").strip()
             amt_str = f"（¥{fmt_money(it['amount'])}）" if it.get("amount") not in (None, "") else ""
@@ -441,7 +444,12 @@ def generate_reimbursement_package(payload: Dict[str, Any]) -> Dict[str, Any]:
                 inv_imgs = _file_to_pil_pages(inv_path, dpi=220)
                 for p_i, img in enumerate(inv_imgs):
                     p_suffix = "" if len(inv_imgs) == 1 else f" - 第{p_i + 1}页"
-                    _add_single_page_image(doc, f"【{cat_label}发票】{title}{amt_str}{p_suffix}", img)
+                    _add_single_page_image(
+                        doc,
+                        f"【{cat_label}发票】{title}{amt_str}{p_suffix}",
+                        img,
+                        rotate_if_landscape=rotate_inv,
+                    )
                     page_counter += 1
 
         # (3) Proofs LAST — strictly 1 proof page per Word page

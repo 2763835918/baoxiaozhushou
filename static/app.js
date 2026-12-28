@@ -618,6 +618,7 @@ async function generateAll() {
       all_payments: state.payments,
       unassigned_payments: unassignedPayments,
       options: {
+        rotate_invoice_landscape: $("optRotateInvoice").checked,
         organize_subfolders: $("optOrganize").checked,
         rename_folder: $("optRename").checked,
         create_zip: $("optZip").checked,
